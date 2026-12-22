@@ -1,367 +1,816 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Printer Health Dashboard</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"
-          integrity="sha256-oVuCFKEzABMZqmSQ2J0BpEqOpAYNMRtPO5Wx2jT0yCo="
-          crossorigin="anonymous"></script>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #f0f2f5;
-      color: #333;
-    }
-
-    header {
-      background: linear-gradient(135deg, #1a73e8, #0d47a1);
-      color: #fff;
-      padding: 18px 32px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    header h1 { font-size: 1.5rem; font-weight: 600; }
-    header .timestamp { font-size: 0.85rem; opacity: 0.85; }
-
-    .container { max-width: 1200px; margin: 0 auto; padding: 24px 16px; }
-
-    /* ── KPI tiles ───────────────────────────────────────── */
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
-    }
-    .kpi {
-      background: #fff;
-      border-radius: 10px;
-      padding: 20px 16px;
-      text-align: center;
-      box-shadow: 0 2px 8px rgba(0,0,0,.08);
-    }
-    .kpi .value {
-      font-size: 2.2rem;
-      font-weight: 700;
-      line-height: 1;
-    }
-    .kpi .label { font-size: 0.8rem; color: #666; margin-top: 6px; text-transform: uppercase; }
-    .kpi.online  .value { color: #2e7d32; }
-    .kpi.offline .value { color: #c62828; }
-    .kpi.error   .value { color: #e65100; }
-    .kpi.total   .value { color: #1a73e8; }
-    .kpi.alerts  .value { color: #6a1b9a; }
-
-    /* ── Charts grid ─────────────────────────────────────── */
-    .charts-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
-      gap: 20px;
-      margin-bottom: 24px;
-    }
-    .card {
-      background: #fff;
-      border-radius: 10px;
-      padding: 20px;
-      box-shadow: 0 2px 8px rgba(0,0,0,.08);
-    }
-    .card h2 {
-      font-size: 1rem;
-      font-weight: 600;
-      margin-bottom: 14px;
-      color: #444;
-      border-bottom: 2px solid #e8eaed;
-      padding-bottom: 8px;
-    }
-    .chart-wrap { position: relative; height: 260px; }
-
-    /* ── Toner bars ──────────────────────────────────────── */
-    .toner-list { display: flex; flex-direction: column; gap: 10px; }
-    .toner-row { display: flex; align-items: center; gap: 10px; }
-    .toner-name {
-      width: 130px;
-      font-size: 0.82rem;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      flex-shrink: 0;
-    }
-    .toner-bar-wrap {
-      flex: 1;
-      background: #e8eaed;
-      border-radius: 4px;
-      height: 14px;
-      overflow: hidden;
-    }
-    .toner-bar { height: 100%; border-radius: 4px; transition: width .4s; }
-    .toner-pct { width: 38px; text-align: right; font-size: 0.82rem; color: #555; }
-
-    /* ── Alerts table ────────────────────────────────────── */
-    .alerts-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-    .alerts-table th {
-      background: #f8f9fa;
-      text-align: left;
-      padding: 8px 10px;
-      font-weight: 600;
-      color: #555;
-      border-bottom: 2px solid #e8eaed;
-    }
-    .alerts-table td { padding: 7px 10px; border-bottom: 1px solid #f0f0f0; }
-    .alerts-table tr:hover td { background: #f9fbff; }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 12px;
-      font-size: 0.75rem;
-      font-weight: 600;
-      text-transform: uppercase;
-    }
-    .badge-critical { background: #fce4ec; color: #b71c1c; }
-    .badge-error    { background: #fbe9e7; color: #bf360c; }
-    .badge-warning  { background: #fff8e1; color: #f57f17; }
-    .badge-info     { background: #e3f2fd; color: #0d47a1; }
-
-    /* ── Printer status table ────────────────────────────── */
-    .status-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-    .status-table th {
-      background: #f8f9fa;
-      text-align: left;
-      padding: 8px 10px;
-      font-weight: 600;
-      color: #555;
-      border-bottom: 2px solid #e8eaed;
-    }
-    .status-table td { padding: 7px 10px; border-bottom: 1px solid #f0f0f0; }
-    .dot {
-      display: inline-block;
-      width: 10px; height: 10px;
-      border-radius: 50%;
-      margin-right: 5px;
-    }
-    .dot-online  { background: #2e7d32; }
-    .dot-offline { background: #c62828; }
-    .dot-error   { background: #e65100; }
-    .dot-unknown { background: #9e9e9e; }
-
-    footer {
-      text-align: center;
-      padding: 20px;
-      font-size: 0.78rem;
-      color: #aaa;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="60">
+    <title>Printer Management Dashboard</title>
+    
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    
+    <style>
+        :root {
+            --primary: #667eea;
+            --primary-dark: #5a67d8;
+            --success: #48bb78;
+            --warning: #ed8936;
+            --danger: #f56565;
+            --critical: #c53030;
+            --bg-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --card-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --card-radius: 12px;
+        }
+        
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            padding: 20px;
+            color: #1a202c;
+        }
+        
+        .container {
+            max-width: 1600px;
+            margin: 0 auto;
+        }
+        
+        /* Header */
+        .header {
+            background: white;
+            padding: 24px 32px;
+            border-radius: var(--card-radius);
+            margin-bottom: 24px;
+            box-shadow: var(--card-shadow);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 20px;
+        }
+        
+        .header-left h1 {
+            font-size: 1.75rem;
+            font-weight: 700;
+            color: #1a202c;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        
+        .header-left .subtitle {
+            color: #718096;
+            font-size: 0.875rem;
+            margin-top: 4px;
+        }
+        
+        .stats-row {
+            display: flex;
+            gap: 32px;
+        }
+        
+        .stat-card {
+            text-align: center;
+            padding: 12px 24px;
+            background: #f7fafc;
+            border-radius: 8px;
+            min-width: 100px;
+        }
+        
+        .stat-value {
+            font-size: 2rem;
+            font-weight: 700;
+            line-height: 1;
+        }
+        
+        .stat-value.total { color: var(--primary); }
+        .stat-value.online { color: var(--success); }
+        .stat-value.offline { color: var(--danger); }
+        .stat-value.alerts { color: var(--warning); }
+        
+        .stat-label {
+            font-size: 0.75rem;
+            color: #718096;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-top: 4px;
+        }
+        
+        /* Grid Layout */
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: repeat(12, 1fr);
+            gap: 24px;
+        }
+        
+        .card {
+            background: white;
+            border-radius: var(--card-radius);
+            box-shadow: var(--card-shadow);
+            overflow: hidden;
+        }
+        
+        .card-header {
+            padding: 16px 20px;
+            border-bottom: 1px solid #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .card-header h2 {
+            font-size: 1rem;
+            font-weight: 600;
+            color: #2d3748;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .card-body {
+            padding: 20px;
+        }
+        
+        /* Charts Section */
+        .charts-section {
+            grid-column: span 12;
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 24px;
+        }
+        
+        .chart-card {
+            background: white;
+            border-radius: var(--card-radius);
+            box-shadow: var(--card-shadow);
+            padding: 20px;
+        }
+        
+        .chart-card h3 {
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: #4a5568;
+            margin-bottom: 16px;
+            text-align: center;
+        }
+        
+        .chart-container {
+            position: relative;
+            height: 200px;
+        }
+        
+        /* Printers Section */
+        .printers-section {
+            grid-column: span 8;
+        }
+        
+        .printer-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            gap: 16px;
+        }
+        
+        .printer-card {
+            background: #f7fafc;
+            border-radius: 8px;
+            padding: 16px;
+            border-left: 4px solid var(--primary);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        
+        .printer-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        
+        .printer-card.online { border-left-color: var(--success); }
+        .printer-card.offline { border-left-color: var(--danger); }
+        .printer-card.error { border-left-color: var(--warning); }
+        
+        .printer-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 12px;
+        }
+        
+        .printer-name {
+            font-weight: 600;
+            font-size: 0.95rem;
+            color: #2d3748;
+        }
+        
+        .printer-vendor {
+            font-size: 0.75rem;
+            color: #718096;
+            background: #edf2f7;
+            padding: 2px 8px;
+            border-radius: 4px;
+            margin-top: 4px;
+            display: inline-block;
+        }
+        
+        /* Vendor colors */
+        .vendor-hp { background: #0096d6; color: white; }
+        .vendor-canon { background: #cc0000; color: white; }
+        .vendor-xerox { background: #c8102e; color: white; }
+        .vendor-konica { background: #003087; color: white; }
+        .vendor-brother { background: #004c97; color: white; }
+        .vendor-epson { background: #003399; color: white; }
+        .vendor-ricoh { background: #cc0033; color: white; }
+        .vendor-kyocera { background: #e60012; color: white; }
+        
+        .status-badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        
+        .status-badge.online { background: #c6f6d5; color: #22543d; }
+        .status-badge.offline { background: #fed7d7; color: #742a2a; }
+        .status-badge.error { background: #feebc8; color: #744210; }
+        
+        .printer-details {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            font-size: 0.8rem;
+            margin-bottom: 12px;
+        }
+        
+        .detail-item {
+            display: flex;
+            justify-content: space-between;
+        }
+        
+        .detail-label { color: #718096; }
+        .detail-value { color: #2d3748; font-weight: 500; }
+        
+        /* Toner Bars */
+        .toner-section {
+            margin-top: 12px;
+            padding-top: 12px;
+            border-top: 1px solid #e2e8f0;
+        }
+        
+        .toner-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+        
+        .toner-label {
+            width: 60px;
+            font-size: 0.75rem;
+            color: #718096;
+            text-transform: capitalize;
+        }
+        
+        .toner-bar {
+            flex: 1;
+            height: 10px;
+            background: #e2e8f0;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        
+        .toner-fill {
+            height: 100%;
+            border-radius: 5px;
+            transition: width 0.5s ease;
+        }
+        
+        .toner-fill.black { background: linear-gradient(90deg, #2d3748, #4a5568); }
+        .toner-fill.cyan { background: linear-gradient(90deg, #0bc5ea, #00b5d8); }
+        .toner-fill.magenta { background: linear-gradient(90deg, #ed64a6, #d53f8c); }
+        .toner-fill.yellow { background: linear-gradient(90deg, #ecc94b, #d69e2e); }
+        
+        .toner-fill.low {
+            animation: pulse-warning 1.5s infinite;
+        }
+        
+        .toner-fill.critical {
+            animation: pulse-critical 0.8s infinite;
+        }
+        
+        @keyframes pulse-warning {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.6; }
+        }
+        
+        @keyframes pulse-critical {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        
+        .toner-percent {
+            width: 40px;
+            text-align: right;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        
+        .toner-percent.low { color: var(--warning); }
+        .toner-percent.critical { color: var(--danger); }
+        
+        /* Alerts Section */
+        .alerts-section {
+            grid-column: span 4;
+        }
+        
+        .alert-list {
+            max-height: 600px;
+            overflow-y: auto;
+        }
+        
+        .alert-item {
+            padding: 12px;
+            margin-bottom: 8px;
+            border-radius: 8px;
+            border-left: 4px solid;
+            background: #f7fafc;
+            transition: transform 0.2s;
+        }
+        
+        .alert-item:hover {
+            transform: translateX(4px);
+        }
+        
+        .alert-item.info { border-color: #4299e1; background: #ebf8ff; }
+        .alert-item.warning { border-color: var(--warning); background: #fffaf0; }
+        .alert-item.error { border-color: var(--danger); background: #fff5f5; }
+        .alert-item.critical { border-color: var(--critical); background: #fed7d7; }
+        
+        .alert-item.suppressed {
+            opacity: 0.6;
+            border-style: dashed;
+        }
+        
+        .alert-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 4px;
+        }
+        
+        .alert-type {
+            font-weight: 600;
+            font-size: 0.8rem;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        
+        .alert-time {
+            font-size: 0.7rem;
+            color: #a0aec0;
+        }
+        
+        .alert-message {
+            font-size: 0.8rem;
+            color: #4a5568;
+        }
+        
+        .alert-printer {
+            font-weight: 600;
+            color: #2d3748;
+        }
+        
+        .suppressed-badge {
+            background: #718096;
+            color: white;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.6rem;
+            margin-left: 8px;
+        }
+        
+        /* Vendor Distribution Card */
+        .vendor-distribution {
+            grid-column: span 12;
+        }
+        
+        .vendor-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        
+        .vendor-chip {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            background: #f7fafc;
+            border-radius: 20px;
+            font-size: 0.85rem;
+        }
+        
+        .vendor-chip .count {
+            background: var(--primary);
+            color: white;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        
+        /* Footer */
+        .footer {
+            text-align: center;
+            color: rgba(255,255,255,0.8);
+            margin-top: 24px;
+            font-size: 0.85rem;
+        }
+        
+        /* Responsive */
+        @media (max-width: 1200px) {
+            .charts-section {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            .printers-section { grid-column: span 12; }
+            .alerts-section { grid-column: span 12; }
+        }
+        
+        @media (max-width: 768px) {
+            .charts-section {
+                grid-template-columns: 1fr;
+            }
+            .header {
+                flex-direction: column;
+                text-align: center;
+            }
+            .stats-row {
+                justify-content: center;
+            }
+            .printer-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+        
+        /* No data state */
+        .no-data {
+            text-align: center;
+            padding: 40px;
+            color: #a0aec0;
+        }
+        
+        .no-data-icon {
+            font-size: 3rem;
+            margin-bottom: 12px;
+        }
+    </style>
 </head>
 <body>
-
-<header>
-  <h1>🖨️ Printer Health Dashboard</h1>
-  <span class="timestamp">Generated: {{ generated_at }}</span>
-</header>
-
-<div class="container">
-
-  <!-- ── KPI tiles ────────────────────────────────────────── -->
-  <div class="kpi-grid">
-    <div class="kpi total">
-      <div class="value">{{ stats.total }}</div>
-      <div class="label">Total Printers</div>
-    </div>
-    <div class="kpi online">
-      <div class="value">{{ stats.online }}</div>
-      <div class="label">Online</div>
-    </div>
-    <div class="kpi offline">
-      <div class="value">{{ stats.offline }}</div>
-      <div class="label">Offline</div>
-    </div>
-    <div class="kpi error">
-      <div class="value">{{ stats.error }}</div>
-      <div class="label">Error</div>
-    </div>
-    <div class="kpi alerts">
-      <div class="value">{{ stats.alerts }}</div>
-      <div class="label">Active Alerts</div>
-    </div>
-  </div>
-
-  <!-- ── Charts ────────────────────────────────────────────── -->
-  <div class="charts-grid">
-
-    <!-- Vendor distribution pie chart -->
-    <div class="card">
-      <h2>Manufacturer Distribution</h2>
-      <div class="chart-wrap">
-        <canvas id="vendorChart"></canvas>
-      </div>
-    </div>
-
-    <!-- Status distribution doughnut -->
-    <div class="card">
-      <h2>Status Overview</h2>
-      <div class="chart-wrap">
-        <canvas id="statusChart"></canvas>
-      </div>
-    </div>
-
-    <!-- Toner levels bar chart -->
-    <div class="card" style="grid-column: span 2;">
-      <h2>Toner Levels per Printer</h2>
-      <div class="chart-wrap" style="height: 320px;">
-        <canvas id="tonerChart"></canvas>
-      </div>
-    </div>
-
-  </div>
-
-  <!-- ── Per-printer toner bars ───────────────────────────── -->
-  <div class="card" style="margin-bottom: 20px;">
-    <h2>Toner Details</h2>
-    <div class="toner-list">
-      {% for printer in printers %}
-      {% if printer.toners %}
-      <div style="margin-bottom: 12px;">
-        <strong style="font-size: .9rem;">{{ printer.name }} ({{ printer.ip }})</strong>
-        {% for toner in printer.toners %}
-        <div class="toner-row" style="margin-top: 4px;">
-          <span class="toner-name">{{ toner.name | capitalize }}</span>
-          <div class="toner-bar-wrap">
-            <div class="toner-bar"
-                 style="width: {{ toner.level }}%;
-                        background: {{ toner.color }};
-                        {% if toner.level < 10 %}background: #c62828;{% elif toner.level < 20 %}background: #e65100;{% endif %}">
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-left">
+                <h1>🖨️ Printer Dashboard</h1>
+                <p class="subtitle">Last updated: {{ timestamp }}</p>
             </div>
-          </div>
-          <span class="toner-pct">{{ toner.level }}%</span>
+            <div class="stats-row">
+                <div class="stat-card">
+                    <div class="stat-value total">{{ stats.total }}</div>
+                    <div class="stat-label">Total</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value online">{{ stats.online }}</div>
+                    <div class="stat-label">Online</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value offline">{{ stats.offline }}</div>
+                    <div class="stat-label">Offline</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value alerts">{{ stats.alerts }}</div>
+                    <div class="stat-label">Alerts</div>
+                </div>
+            </div>
+        </header>
+        
+        <!-- Charts Section -->
+        <div class="charts-section">
+            <!-- Status Pie Chart -->
+            <div class="chart-card">
+                <h3>📊 Status Distribution</h3>
+                <div class="chart-container">
+                    <canvas id="statusChart"></canvas>
+                </div>
+            </div>
+            
+            <!-- Toner Levels Bar Chart -->
+            <div class="chart-card">
+                <h3>🎨 Average Toner Levels</h3>
+                <div class="chart-container">
+                    <canvas id="tonerChart"></canvas>
+                </div>
+            </div>
+            
+            <!-- Vendor Distribution Doughnut -->
+            <div class="chart-card">
+                <h3>🏭 Vendor Distribution</h3>
+                <div class="chart-container">
+                    <canvas id="vendorChart"></canvas>
+                </div>
+            </div>
         </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-      {% endfor %}
+        
+        <div class="dashboard-grid">
+            <!-- Printers Section -->
+            <div class="card printers-section">
+                <div class="card-header">
+                    <h2>📋 Printer Status</h2>
+                    <span style="font-size: 0.8rem; color: #718096;">{{ printers|length }} devices</span>
+                </div>
+                <div class="card-body">
+                    {% if printers %}
+                    <div class="printer-grid">
+                        {% for printer in printers %}
+                        <div class="printer-card {{ printer.status|lower }}">
+                            <div class="printer-header">
+                                <div>
+                                    <div class="printer-name">{{ printer.name or printer.ip }}</div>
+                                    {% if printer.manufacturer %}
+                                    <span class="printer-vendor vendor-{{ printer.manufacturer|lower|replace(' ', '-') }}">
+                                        {{ printer.manufacturer }}
+                                    </span>
+                                    {% endif %}
+                                </div>
+                                <span class="status-badge {{ printer.status|lower }}">{{ printer.status }}</span>
+                            </div>
+                            
+                            <div class="printer-details">
+                                <div class="detail-item">
+                                    <span class="detail-label">IP:</span>
+                                    <span class="detail-value">{{ printer.ip }}</span>
+                                </div>
+                                {% if printer.model %}
+                                <div class="detail-item">
+                                    <span class="detail-label">Model:</span>
+                                    <span class="detail-value">{{ printer.model[:20] }}{% if printer.model|length > 20 %}...{% endif %}</span>
+                                </div>
+                                {% endif %}
+                                {% if printer.page_count %}
+                                <div class="detail-item">
+                                    <span class="detail-label">Pages:</span>
+                                    <span class="detail-value">{{ "{:,}".format(printer.page_count|int) }}</span>
+                                </div>
+                                {% endif %}
+                                <div class="detail-item">
+                                    <span class="detail-label">Method:</span>
+                                    <span class="detail-value">{{ printer.check_method or 'N/A' }}</span>
+                                </div>
+                            </div>
+                            
+                            {% if printer.toners %}
+                            <div class="toner-section">
+                                {% for toner in printer.toners %}
+                                <div class="toner-row">
+                                    <span class="toner-label">{{ toner.name }}:</span>
+                                    <div class="toner-bar">
+                                        <div class="toner-fill {{ toner.name }} {% if toner.level < 10 %}critical{% elif toner.level < 20 %}low{% endif %}"
+                                             style="width: {{ toner.level }}%"></div>
+                                    </div>
+                                    <span class="toner-percent {% if toner.level < 10 %}critical{% elif toner.level < 20 %}low{% endif %}">
+                                        {{ toner.level }}%
+                                    </span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% elif printer.toner_level is not none %}
+                            <div class="toner-section">
+                                <div class="toner-row">
+                                    <span class="toner-label">Toner:</span>
+                                    <div class="toner-bar">
+                                        <div class="toner-fill black {% if printer.toner_level < 10 %}critical{% elif printer.toner_level < 20 %}low{% endif %}"
+                                             style="width: {{ printer.toner_level }}%"></div>
+                                    </div>
+                                    <span class="toner-percent {% if printer.toner_level < 10 %}critical{% elif printer.toner_level < 20 %}low{% endif %}">
+                                        {{ printer.toner_level }}%
+                                    </span>
+                                </div>
+                            </div>
+                            {% endif %}
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="no-data">
+                        <div class="no-data-icon">🖨️</div>
+                        <p>No printers monitored yet</p>
+                        <p style="font-size: 0.8rem; margin-top: 8px;">Start monitoring to see data here</p>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+            
+            <!-- Alerts Section -->
+            <div class="card alerts-section">
+                <div class="card-header">
+                    <h2>⚠️ Recent Alerts</h2>
+                    <span style="font-size: 0.8rem; color: #718096;">Last 24h</span>
+                </div>
+                <div class="card-body">
+                    {% if alerts %}
+                    <div class="alert-list">
+                        {% for alert in alerts[:25] %}
+                        <div class="alert-item {{ alert.severity.value }} {% if alert.suppressed %}suppressed{% endif %}">
+                            <div class="alert-header">
+                                <span class="alert-type">
+                                    {% if alert.severity.value == 'critical' %}🚨
+                                    {% elif alert.severity.value == 'error' %}❌
+                                    {% elif alert.severity.value == 'warning' %}⚠️
+                                    {% else %}ℹ️{% endif %}
+                                    {{ alert.alert_type|upper }}
+                                    {% if alert.suppressed %}<span class="suppressed-badge">MUTED</span>{% endif %}
+                                </span>
+                                <span class="alert-time">
+                                    {{ alert.timestamp.strftime('%m/%d %H:%M') if alert.timestamp.strftime else alert.timestamp }}
+                                </span>
+                            </div>
+                            <div class="alert-message">
+                                <span class="alert-printer">{{ alert.printer_ip }}</span>: {{ alert.message[:80] }}{% if alert.message|length > 80 %}...{% endif %}
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="no-data">
+                        <div class="no-data-icon">✅</div>
+                        <p>No alerts</p>
+                        <p style="font-size: 0.8rem; margin-top: 8px;">All systems operating normally</p>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        
+        <!-- Footer -->
+        <footer class="footer">
+            <p>Printer Management Suite v6.0 • Generated {{ timestamp }}</p>
+            <p style="margin-top: 4px; font-size: 0.75rem;">
+                Supported: HP • Canon • Xerox • Konica Minolta • Brother • Epson • Ricoh • Kyocera • Lexmark • Samsung • Sharp • OKI • Toshiba
+            </p>
+        </footer>
     </div>
-  </div>
-
-  <!-- ── Printer status table ─────────────────────────────── -->
-  <div class="card" style="margin-bottom: 20px;">
-    <h2>Printer Status</h2>
-    <table class="status-table">
-      <thead>
-        <tr>
-          <th>Name</th><th>IP</th><th>Manufacturer</th><th>Model</th>
-          <th>Status</th><th>Pages</th><th>Last Check</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for p in printers %}
-        <tr>
-          <td>{{ p.name }}</td>
-          <td>{{ p.ip }}</td>
-          <td>{{ p.manufacturer or '—' }}</td>
-          <td>{{ p.model or '—' }}</td>
-          <td>
-            <span class="dot dot-{{ p.status | lower }}"></span>
-            {{ p.status }}
-          </td>
-          <td>{{ p.page_count or '—' }}</td>
-          <td>{{ p.last_check or '—' }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-
-  <!-- ── Alerts ────────────────────────────────────────────── -->
-  <div class="card" style="margin-bottom: 20px;">
-    <h2>Recent Alerts (24 h)</h2>
-    {% if alerts %}
-    <table class="alerts-table">
-      <thead>
-        <tr><th>Time</th><th>Printer</th><th>Type</th><th>Severity</th><th>Message</th></tr>
-      </thead>
-      <tbody>
-        {% for alert in alerts %}
-        <tr>
-          <td>{{ alert.timestamp }}</td>
-          <td>{{ alert.printer_ip }}</td>
-          <td>{{ alert.alert_type }}</td>
-          <td><span class="badge badge-{{ alert.severity }}">{{ alert.severity }}</span></td>
-          <td>{{ alert.message }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-    <p style="color: #888; padding: 12px 0;">No alerts in the last 24 hours. ✅</p>
-    {% endif %}
-  </div>
-
-</div>
-
-<footer>Printer Management Suite — Dashboard generated {{ generated_at }}</footer>
-
-<script>
-// ── Data injected by Python / Jinja2 ─────────────────────────
-const vendorLabels = {{ vendor_labels | tojson }};
-const vendorData   = {{ vendor_data   | tojson }};
-const tonerPrinters = {{ toner_printers | tojson }};
-const tonerDatasets = {{ toner_datasets | tojson }};
-const statusData    = {{ status_data    | tojson }};
-
-// ── Colour palette ────────────────────────────────────────────
-const palette = [
-  '#1a73e8','#34a853','#ea4335','#fbbc04','#ff6d00',
-  '#9c27b0','#00bcd4','#795548','#607d8b','#4caf50',
-];
-
-// ── Vendor pie chart ──────────────────────────────────────────
-new Chart(document.getElementById('vendorChart'), {
-  type: 'pie',
-  data: {
-    labels: vendorLabels,
-    datasets: [{ data: vendorData, backgroundColor: palette }],
-  },
-  options: {
-    plugins: { legend: { position: 'right' } },
-    responsive: true, maintainAspectRatio: false,
-  },
-});
-
-// ── Status doughnut ───────────────────────────────────────────
-new Chart(document.getElementById('statusChart'), {
-  type: 'doughnut',
-  data: {
-    labels: ['Online', 'Offline', 'Error', 'Unknown'],
-    datasets: [{
-      data: statusData,
-      backgroundColor: ['#2e7d32','#c62828','#e65100','#9e9e9e'],
-    }],
-  },
-  options: {
-    plugins: { legend: { position: 'right' } },
-    responsive: true, maintainAspectRatio: false,
-  },
-});
-
-// ── Toner bar chart ───────────────────────────────────────────
-if (tonerPrinters.length > 0) {
-  new Chart(document.getElementById('tonerChart'), {
-    type: 'bar',
-    data: {
-      labels: tonerPrinters,
-      datasets: tonerDatasets,
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      scales: {
-        x: { stacked: false },
-        y: { min: 0, max: 100, title: { display: true, text: 'Level (%)' } },
-      },
-      plugins: { legend: { position: 'top' } },
-    },
-  });
-}
-</script>
+    
+    <!-- Charts JavaScript -->
+    <script>
+        // Data from template
+        const statsData = {
+            online: {{ stats.online }},
+            offline: {{ stats.offline }},
+            error: {{ stats.error|default(0) }}
+        };
+        
+        const vendorData = {{ vendor_stats|tojson|safe }};
+        const tonerData = {{ toner_stats|tojson|safe }};
+        
+        // Chart.js defaults
+        Chart.defaults.font.family = "'Segoe UI', system-ui, sans-serif";
+        Chart.defaults.plugins.legend.position = 'bottom';
+        Chart.defaults.plugins.legend.labels.usePointStyle = true;
+        
+        // Status Pie Chart
+        new Chart(document.getElementById('statusChart'), {
+            type: 'doughnut',
+            data: {
+                labels: ['Online', 'Offline', 'Error'],
+                datasets: [{
+                    data: [statsData.online, statsData.offline, statsData.error],
+                    backgroundColor: ['#48bb78', '#f56565', '#ed8936'],
+                    borderWidth: 0,
+                    hoverOffset: 4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '60%',
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { padding: 15 }
+                    }
+                }
+            }
+        });
+        
+        // Vendor Distribution Chart
+        const vendorColors = {
+            'HP': '#0096d6',
+            'Canon': '#cc0000',
+            'Xerox': '#c8102e',
+            'Konica Minolta': '#003087',
+            'Brother': '#004c97',
+            'Epson': '#003399',
+            'Ricoh': '#cc0033',
+            'Kyocera': '#e60012',
+            'Lexmark': '#00a550',
+            'Samsung': '#1428a0',
+            'Sharp': '#0068b7',
+            'OKI': '#ed1c24',
+            'Toshiba': '#ff0000',
+            'Generic': '#718096'
+        };
+        
+        const vendorLabels = Object.keys(vendorData);
+        const vendorValues = Object.values(vendorData);
+        const vendorBgColors = vendorLabels.map(v => vendorColors[v] || '#718096');
+        
+        new Chart(document.getElementById('vendorChart'), {
+            type: 'doughnut',
+            data: {
+                labels: vendorLabels,
+                datasets: [{
+                    data: vendorValues,
+                    backgroundColor: vendorBgColors,
+                    borderWidth: 0,
+                    hoverOffset: 4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '50%',
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { padding: 10, font: { size: 10 } }
+                    }
+                }
+            }
+        });
+        
+        // Toner Bar Chart
+        new Chart(document.getElementById('tonerChart'), {
+            type: 'bar',
+            data: {
+                labels: ['Black', 'Cyan', 'Magenta', 'Yellow'],
+                datasets: [{
+                    label: 'Average %',
+                    data: [
+                        tonerData.black || 0,
+                        tonerData.cyan || 0,
+                        tonerData.magenta || 0,
+                        tonerData.yellow || 0
+                    ],
+                    backgroundColor: [
+                        '#2d3748',
+                        '#0bc5ea',
+                        '#ed64a6',
+                        '#ecc94b'
+                    ],
+                    borderRadius: 6,
+                    barThickness: 30
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        max: 100,
+                        ticks: {
+                            callback: (value) => value + '%'
+                        },
+                        grid: { color: '#e2e8f0' }
+                    },
+                    x: {
+                        grid: { display: false }
+                    }
+                },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => ctx.parsed.y + '%'
+                        }
+                    }
+                }
+            }
+        });
+        
+        // Auto-refresh animation
+        const refreshIndicator = document.createElement('div');
+        refreshIndicator.style.cssText = 'position:fixed;bottom:20px;right:20px;background:rgba(255,255,255,0.9);padding:8px 16px;border-radius:20px;font-size:0.8rem;box-shadow:0 2px 8px rgba(0,0,0,0.1);';
+        refreshIndicator.innerHTML = '🔄 Auto-refresh in <span id="countdown">60</span>s';
+        document.body.appendChild(refreshIndicator);
+        
+        let countdown = 60;
+        setInterval(() => {
+            countdown--;
+            document.getElementById('countdown').textContent = countdown;
+            if (countdown <= 0) countdown = 60;
+        }, 1000);
+    </script>
 </body>
 </html>

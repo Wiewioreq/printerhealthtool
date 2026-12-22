@@ -1,6 +1,6 @@
-pyyaml
+APScheduler
+Jinja2
+PyYAML
 requests
-jinja2
-apscheduler
-wmi; sys_platform == 'win32'
-pywin32; sys_platform == 'win32'
+pywin32
+WMI

@@ -364,7 +364,7 @@ class AsyncSNMPEngine:
         
         # Collect results
         completed = 0
-        for future in as_completed(futures, timeout=60):
+        for future in as_completed(futures):
             try:
                 result = future.result(timeout=30)
                 results.append(result)
@@ -516,12 +516,17 @@ class AsyncSNMPEngine:
         toner_futures = {}
         max_futures = {}
         
+        # Do not submit nested work to the batch executor: all workers may
+        # already be waiting here, causing starvation.
+        from concurrent.futures import Future
         for color, oid_def in profile.toner_oids.items():
-            future = self._executor.submit(self._get_oid_integer, ip, oid_def.oid)
+            future = Future()
+            future.set_result(self._get_oid_integer(ip, oid_def.oid))
             toner_futures[future] = (color, oid_def)
         
         for color, oid_def in profile.toner_max_oids.items():
-            future = self._executor.submit(self._get_oid_integer, ip, oid_def.oid)
+            future = Future()
+            future.set_result(self._get_oid_integer(ip, oid_def.oid))
             max_futures[future] = color
         
         # Collect toner values
@@ -722,17 +727,11 @@ class AsyncSNMPEngine:
         
         duration_ms = int((datetime.now() - start_time).total_seconds() * 1000)
         
-        # Use a more informative check_method when SNMP tools are missing vs. simply unavailable
-        if not self._snmp_available:
-            method = "ping_fallback (SNMP unavailable)"
-        else:
-            method = "ping_fallback"
-
         return PrinterCheckResult(
             ip=ip,
             name=name,
             status=status,
-            check_method=method,
+            check_method="ping",
             check_duration_ms=duration_ms,
             error_message=error_msg or ("SNMP unavailable" if status == PrinterStatus.ONLINE else None)
         )
@@ -750,7 +749,7 @@ class SNMPDiscovery:
     def __init__(self, engine: AsyncSNMPEngine):
         self.engine = engine
     
-    def scan_subnet(self, subnet: str, progress_callback: Callable = None) -> List[Dict[str, Any]]:
+    def scan_subnet(self, subnet: str, progress_callback: Callable = None, cancel_event=None) -> List[Dict[str, Any]]:
         """
         Scan a subnet for SNMP-enabled printers.
         
@@ -769,6 +768,8 @@ class SNMPDiscovery:
         
         def check_ip(ip: str) -> Optional[Dict]:
             """Check if IP responds to SNMP printer OIDs"""
+            if cancel_event and cancel_event.is_set():
+                return None
             try:
                 # Quick check with short timeout
                 sys_descr = self.engine._get_oid_value(ip, StandardMIB.SYS_DESCR)
@@ -797,7 +798,11 @@ class SNMPDiscovery:
         futures = {self.engine._executor.submit(check_ip, ip): ip for ip in ips}
         
         completed = 0
-        for future in as_completed(futures, timeout=300):
+        for future in as_completed(futures):
+            if cancel_event and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                break
             completed += 1
             ip = futures[future]
             

@@ -16,6 +16,7 @@ import sys
 import yaml
 import subprocess
 import threading
+import ipaddress
 from queue import Queue
 from datetime import datetime, timedelta, time
 import platform
@@ -33,6 +34,16 @@ from collections import defaultdict
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Any, Callable, Tuple
 from enum import Enum
+
+# A stable, writable location, independent of the launcher's working directory.
+APP_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'PrinterManagementSuite')
+os.makedirs(APP_DIR, exist_ok=True)
+RESOURCE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+CONFIG_FILE = os.path.join(APP_DIR, 'config.yaml')
+if not os.path.exists(CONFIG_FILE):
+    initial_config = os.path.join(os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else RESOURCE_DIR, 'config.yaml')
+    if os.path.isfile(initial_config):
+        shutil.copy2(initial_config, CONFIG_FILE)
 
 # ==============================================================================
 # OPTIONAL IMPORTS
@@ -104,7 +115,7 @@ class LoggerSetup:
     _initialized = False
     
     @classmethod
-    def setup(cls, log_file: str = "printer_manager.log", level: int = logging.DEBUG):
+    def setup(cls, log_file: str = os.path.join(APP_DIR, "printer_manager.log"), level: int = logging.DEBUG):
         if cls._initialized:
             return logging.getLogger("PrinterManager")
         
@@ -271,6 +282,7 @@ class OperationResult:
 # ==============================================================================
 
 class EventType(Enum):
+    UI_CALLBACK = 'ui_callback'
     PRINTER_CHECK_STARTED = "printer_check_started"
     PRINTER_CHECK_COMPLETED = "printer_check_completed"
     PRINTER_CHECK_FAILED = "printer_check_failed"
@@ -323,6 +335,9 @@ class EventBus:
         while not self._queue.empty():
             try:
                 event = self._queue.get_nowait()
+                if event.type == EventType.UI_CALLBACK:
+                    event.data()
+                    continue
                 for callback in self._subscribers[event.type]:
                     try:
                         callback(event)
@@ -378,9 +393,12 @@ def run_powershell(ps_command: str, timeout: int = 20) -> subprocess.CompletedPr
     ps_exe = get_powershell_exe()
     logger.debug(f"PowerShell: {ps_command[:80]}...")
     return subprocess.run(
-        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_command],
-        check=False, capture_output=True, timeout=timeout, text=True
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference = 'Stop'; " + ps_command],
+        check=True, capture_output=True, timeout=timeout, text=True
     )
+
+def ps_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def run_ping(ip: str, count: int = 1, timeout: int = 3) -> subprocess.CompletedProcess:
@@ -398,11 +416,22 @@ def run_ping(ip: str, count: int = 1, timeout: int = 3) -> subprocess.CompletedP
 class DatabaseManager:
     """SQLite database manager with auto-migration"""
     
-    def __init__(self, db_file: str = "printer_history.db"):
+    def __init__(self, db_file: str = os.path.join(APP_DIR, "printer_history.db")):
         self.db_file = db_file
+        old_db = os.path.join(os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else RESOURCE_DIR, 'printer_history.db')
+        if not os.path.exists(db_file) and os.path.isfile(old_db):
+            with sqlite3.connect('file:' + old_db.replace('\\', '/') + '?mode=ro', uri=True) as source:
+                with sqlite3.connect(db_file) as destination:
+                    source.backup(destination)
         self.init_db()
         self.migrate_db()
         logger.info(f"Database initialized: {db_file}")
+
+    def prune_history(self, days):
+        if days > 0:
+            with sqlite3.connect(self.db_file) as conn:
+                for table in ('printer_history', 'operation_logs', 'alerts', 'local_printer_history'):
+                    conn.execute(f"DELETE FROM {table} WHERE timestamp < datetime('now', ?)", (f'-{int(days)} days',))
     
     def init_db(self):
         conn = sqlite3.connect(self.db_file)
@@ -630,31 +659,6 @@ class DatabaseManager:
         ))
         conn.commit()
         conn.close()
-
-    def save_discovered_printers_batch(self, printers: List[Dict[str, Any]]):
-        """Batch insert discovered printers for better performance"""
-        if not printers:
-            return
-
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
-        try:
-            cursor.executemany('''
-                INSERT OR REPLACE INTO discovered_printers
-                (ip, name, manufacturer, model, sys_descr, auto_added, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ''', [
-                (p.get('ip'), p.get('name'), p.get('manufacturer'),
-                 p.get('model_hint'), p.get('sys_descr'), False)
-                for p in printers
-            ])
-            conn.commit()
-            logger.info(f"Batch saved {len(printers)} discovered printers")
-        except Exception as e:
-            logger.error(f"Batch save error: {e}")
-            conn.rollback()
-        finally:
-            conn.close()
     
     def get_discovered_printers(self) -> List[Dict]:
         conn = sqlite3.connect(self.db_file)
@@ -809,7 +813,7 @@ class ConfigManager:
     
     @staticmethod
     def load_config() -> Dict[str, Any]:
-        config_file = "config.yaml"
+        config_file = CONFIG_FILE
         if os.path.exists(config_file):
             try:
                 with open(config_file, 'r', encoding='utf-8') as f:
@@ -824,13 +828,6 @@ class ConfigManager:
                                 if k not in config.get(key, {}):
                                     config.setdefault(key, {})[k] = v
                     logger.info(f"Configuration loaded from {config_file}")
-                    # Warn about plaintext credentials
-                    if (config.get('email', {}).get('password') and
-                            config['email']['password'] != 'app-password'):
-                        logger.warning(
-                            "⚠️ Email password stored in plaintext in config.yaml. "
-                            "Consider using environment variable PRINTER_SUITE_EMAIL_PWD instead."
-                        )
                     return config
             except Exception as e:
                 logger.error(f"Error loading config: {e}")
@@ -839,8 +836,12 @@ class ConfigManager:
     @staticmethod
     def save_config(config: Dict[str, Any]) -> bool:
         try:
-            with open("config.yaml", 'w', encoding='utf-8') as f:
-                yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
+            with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=APP_DIR, delete=False) as f:
+                temp_name = f.name
+                yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_name, CONFIG_FILE)
             logger.info("Configuration saved")
             return True
         except Exception as e:
@@ -892,14 +893,7 @@ class ConfigManager:
             'local_printers': {
                 'enabled': True,
                 'monitor_interval_minutes': 5
-            },
-            'timeouts': {
-                'snmp': 3,
-                'ping': 2,
-                'port_scan': 2,
-                'powershell': 20,
-                'discovery_per_host': 5,
-            },
+            }
         }
 
 
@@ -969,7 +963,7 @@ class SuppressionWindow:
                      AlertSeverity.ERROR, AlertSeverity.CRITICAL]
             if order.index(alert.severity) < order.index(self.severity_threshold):
                 return True
-        return True
+        return self.severity_threshold is None
 
 
 class AlertDispatcher:
@@ -999,20 +993,11 @@ class AlertDispatcher:
         cfg = self.config.get('email', {})
         if not cfg.get('enabled'):
             return False
-
-        # Support ENV variable for password (safer than plaintext config)
-        password = os.environ.get('PRINTER_SUITE_EMAIL_PWD', cfg.get('password', ''))
-        if not password:
-            logger.error(
-                "Email password not configured "
-                "(set PRINTER_SUITE_EMAIL_PWD env var or config.yaml)"
-            )
-            return False
-
+        
         try:
             server = smtplib.SMTP(cfg['smtp_server'], cfg.get('smtp_port', 587))
             server.starttls()
-            server.login(cfg['sender'], password)
+            server.login(cfg['sender'], cfg['password'])
             
             msg = MIMEMultipart()
             msg['From'] = cfg['sender']
@@ -1031,7 +1016,7 @@ Message:
 {alert.message}
 
 {'='*50}
-Printer Management Suite v6.1
+Printer Management Suite v6.2
             """
             msg.attach(MIMEText(body, 'plain'))
             
@@ -1131,6 +1116,9 @@ class AlertService:
         self.dispatcher = AlertDispatcher(config)
         self.rules: List[AlertRule] = []
         self.suppression_windows: List[SuppressionWindow] = []
+        self._offline_counts = defaultdict(int)
+        self._offline_alerted = set()
+        self._lock = threading.Lock()
         self._load_default_rules()
         self._load_suppression_windows()
         logger.info("AlertService initialized")
@@ -1141,7 +1129,7 @@ class AlertService:
             name="critical_toner",
             condition=lambda r: r.has_critical_toner,
             severity=AlertSeverity.CRITICAL,
-            channels=[AlertChannel.EMAIL, AlertChannel.SLACK, AlertChannel.LOG],
+            channels=[AlertChannel.EMAIL, AlertChannel.SLACK, AlertChannel.TEAMS, AlertChannel.LOG],
             message_template="CRITICAL: {name} ({ip}) toner critical: {critical_toners}"
         ))
         
@@ -1150,7 +1138,7 @@ class AlertService:
             name="low_toner",
             condition=lambda r: r.has_low_toner and not r.has_critical_toner,
             severity=AlertSeverity.WARNING,
-            channels=[AlertChannel.EMAIL, AlertChannel.LOG],
+            channels=[AlertChannel.EMAIL, AlertChannel.TEAMS, AlertChannel.LOG],
             message_template="Warning: {name} ({ip}) low toner: {low_toners}"
         ))
         
@@ -1159,7 +1147,7 @@ class AlertService:
             name="offline",
             condition=lambda r: r.status == PrinterStatus.OFFLINE or r.status == "OFFLINE",
             severity=AlertSeverity.ERROR,
-            channels=[AlertChannel.EMAIL, AlertChannel.SLACK, AlertChannel.LOG],
+            channels=[AlertChannel.EMAIL, AlertChannel.SLACK, AlertChannel.TEAMS, AlertChannel.LOG],
             message_template="ERROR: {name} ({ip}) is OFFLINE"
         ))
         
@@ -1168,7 +1156,7 @@ class AlertService:
             name="error",
             condition=lambda r: r.status == PrinterStatus.ERROR or r.status == "ERROR",
             severity=AlertSeverity.ERROR,
-            channels=[AlertChannel.EMAIL, AlertChannel.LOG],
+            channels=[AlertChannel.EMAIL, AlertChannel.TEAMS, AlertChannel.LOG],
             message_template="ERROR: {name} ({ip}) has error"
         ))
     
@@ -1194,8 +1182,20 @@ class AlertService:
     
     def process_result(self, result: PrinterCheckResult) -> List[Alert]:
         alerts = []
+        with self._lock:
+            offline = result.status == PrinterStatus.OFFLINE
+            if offline:
+                self._offline_counts[result.ip] += 1
+                threshold = max(1, int(self.config.get('scheduler', {}).get('debounce_count', 2)))
+                send_offline = self._offline_counts[result.ip] >= threshold and result.ip not in self._offline_alerted
+            else:
+                self._offline_counts.pop(result.ip, None)
+                self._offline_alerted.discard(result.ip)
+                send_offline = False
         
         for rule in self.rules:
+            if rule.name == 'offline' and not send_offline:
+                continue
             if rule.matches(result):
                 alert = Alert(
                     alert_type=rule.name,
@@ -1219,6 +1219,9 @@ class AlertService:
                 if not alert.suppressed:
                     alert.channels_sent = self.dispatcher.send(alert, rule.channels)
                     alert.sent = len(alert.channels_sent) > 0
+                    if rule.name == 'offline':
+                        with self._lock:
+                            self._offline_alerted.add(result.ip)
                 
                 self.db.log_alert(alert)
                 alerts.append(alert)
@@ -1332,7 +1335,7 @@ class PrinterMonitorService:
         
         return results
     
-    def discover_printers(self, subnet: str, progress_callback: Callable = None) -> List[Dict]:
+    def discover_printers(self, subnet: str, progress_callback: Callable = None, cancel_event=None) -> List[Dict]:
         """Discover printers on subnet"""
         if not self.snmp or not SNMP_ENGINE_AVAILABLE:
             logger.warning("SNMP engine not available for discovery")
@@ -1352,7 +1355,7 @@ class PrinterMonitorService:
             if progress_callback:
                 progress_callback(completed, total, ip)
         
-        found = discovery.scan_subnet(subnet, internal_progress)
+        found = discovery.scan_subnet(subnet, internal_progress, cancel_event)
         
         # Save to database
         for printer in found:
@@ -1418,21 +1421,24 @@ class PrinterDeploymentService:
                             {'operation': 'map_printer', 'target': name}))
         
         try:
+            ip = str(ipaddress.IPv4Address(ip))
+            port = ps_literal('IP_' + ip)
+            host = ps_literal(ip)
             # Create port
             ps_port = f"""
-if (-not (Get-PrinterPort -Name 'IP_{ip}' -ErrorAction SilentlyContinue)) {{
-    Add-PrinterPort -Name 'IP_{ip}' -PrinterHostAddress '{ip}'
+if (-not (Get-PrinterPort -Name {port} -ErrorAction SilentlyContinue)) {{
+    Add-PrinterPort -Name {port} -PrinterHostAddress {host} -ErrorAction Stop
     'Port created'
 }} else {{ 'Port exists' }}
 """
             run_powershell(ps_port, timeout=20)
             
             if driver:
-                ps_check = f"if (Get-PrinterDriver -Name '{driver}' -ErrorAction SilentlyContinue) {{ 'found' }} else {{ 'not found' }}"
+                ps_check = f"if (Get-PrinterDriver -Name {ps_literal(driver)} -ErrorAction SilentlyContinue) {{ 'found' }} else {{ 'not found' }}"
                 check_result = run_powershell(ps_check, timeout=10)
                 
                 if 'found' in check_result.stdout.lower() and 'not found' not in check_result.stdout.lower():
-                    ps_add = f"Add-Printer -Name '{name}' -DriverName '{driver}' -PortName 'IP_{ip}'"
+                    ps_add = f"Add-Printer -Name {ps_literal(name)} -DriverName {ps_literal(driver)} -PortName {port} -ErrorAction Stop"
                     add_result = run_powershell(ps_add, timeout=20)
                     
                     if add_result.returncode == 0:
@@ -1462,7 +1468,7 @@ if (-not (Get-PrinterPort -Name 'IP_{ip}' -ErrorAction SilentlyContinue)) {{
             return OperationResult(False, "remove_printer", name, "Windows only")
         
         try:
-            run_powershell(f'Remove-Printer -Name "{name}" -ErrorAction SilentlyContinue', timeout=10)
+            run_powershell(f'Remove-Printer -Name {ps_literal(name)} -ErrorAction Stop', timeout=10)
             result = OperationResult(True, "remove_printer", name, "Removed")
             self.db.log_operation(result)
             return result
@@ -1474,7 +1480,7 @@ if (-not (Get-PrinterPort -Name 'IP_{ip}' -ErrorAction SilentlyContinue)) {{
             return OperationResult(False, "reset_queue", name, "Windows only")
         
         try:
-            run_powershell(f'Get-PrintJob -PrinterName "{name}" -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue', timeout=10)
+            run_powershell(f'Get-PrintJob -PrinterName {ps_literal(name)} -ErrorAction Stop | Remove-PrintJob -ErrorAction Stop', timeout=10)
             result = OperationResult(True, "reset_queue", name, "Queue cleared")
             self.db.log_operation(result)
             return result
@@ -1517,24 +1523,31 @@ class SpoolerService:
         if platform.system() != "Windows":
             return OperationResult(False, "clean_spool", "spool", "Windows only")
         
+        error = None
+        deleted = 0
         try:
             run_powershell('Stop-Service -Name spooler -Force', timeout=5)
             
-            spool_path = r"C:\Windows\System32\spool\PRINTERS"
-            deleted = 0
+            spool_path = os.path.join(get_system32(), 'spool', 'PRINTERS')
             if os.path.exists(spool_path):
                 for f in os.listdir(spool_path):
                     try:
                         os.remove(os.path.join(spool_path, f))
                         deleted += 1
-                    except:
-                        pass
+                    except OSError as e:
+                        raise RuntimeError(f'Could not remove spool file: {e}') from e
             
-            result = OperationResult(True, "clean_spool", "spool", f"Cleaned ({deleted} files)")
-            self.db.log_operation(result)
-            return result
         except Exception as e:
-            return OperationResult(False, "clean_spool", "spool", str(e))
+            error = str(e)
+        finally:
+            try:
+                run_powershell('Start-Service -Name spooler -ErrorAction Stop', timeout=10)
+            except Exception as e:
+                logger.exception('Could not restart spooler after cleaning')
+                error = f'{error or ""} Restart failed: {e}'.strip()
+        result = OperationResult(not error, "clean_spool", "spool", error or f"Cleaned ({deleted} files); spooler started")
+        self.db.log_operation(result)
+        return result
     
     def full_reset(self) -> OperationResult:
         stop = self.stop()
@@ -1759,7 +1772,7 @@ DASHBOARD_TEMPLATE = """
         </div>
         
         <footer class="footer">
-            Printer Management Suite v6.1 • {{ timestamp }}<br>
+            Printer Management Suite v6.2 • {{ timestamp }}<br>
             <span style="font-size: 0.8em;">HP • Canon • Xerox • Konica Minolta • Brother • Epson • Ricoh • Kyocera • Lexmark • Samsung</span>
         </footer>
     </div>
@@ -1807,7 +1820,7 @@ DASHBOARD_TEMPLATE = """
 class DashboardGenerator:
     """Dashboard generator with Chart.js support"""
     
-    def __init__(self, template_dir: str = "."):
+    def __init__(self, template_dir: str = RESOURCE_DIR):
         self.template_dir = template_dir
         self.env = None
         
@@ -1872,47 +1885,19 @@ class DashboardGenerator:
             return self._basic_html(data)
     
     def _basic_html(self, data: Dict) -> str:
-        """Minimal fallback HTML - no Jinja, no Chart.js, just static text"""
         printers = data.get('printers', [])
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        online = sum(1 for p in printers if p.get('status') == 'ONLINE')
-        offline = sum(1 for p in printers if p.get('status') == 'OFFLINE')
-
-        rows = ""
-        for p in printers:
-            name = p.get('name', p.get('ip', 'N/A'))
-            status = p.get('status', 'UNKNOWN')
-            mfr = p.get('manufacturer', 'Unknown')
-            toner = p.get('toner_level', 'N/A')
-            color = '#48bb78' if status == 'ONLINE' else '#f56565' if status == 'OFFLINE' else '#ed8936'
-            rows += (
-                f'<tr><td>{name}</td>'
-                f'<td style="color:{color};font-weight:bold">{status}</td>'
-                f'<td>{mfr}</td>'
-                f'<td>{toner}%</td></tr>'
-            )
-
-        return f"""<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8"><title>Printer Dashboard</title>
-<style>body{{font-family:sans-serif;padding:20px;background:#f5f5f5}}
-table{{border-collapse:collapse;width:100%}}th,td{{padding:8px 12px;border:1px solid #ddd;text-align:left}}
-th{{background:#667eea;color:white}}.stats{{display:flex;gap:20px;margin:20px 0}}
-.stat{{background:white;padding:15px;border-radius:8px;box-shadow:0 2px 4px rgba(0,0,0,.1)}}</style>
-</head>
-<body>
-<h1>&#x1F5A8; Printer Dashboard (Basic Mode)</h1>
-<p>Generated: {timestamp} | Jinja2 not available</p>
-<div class="stats">
-<div class="stat"><strong>Total:</strong> {len(printers)}</div>
-<div class="stat" style="color:#48bb78"><strong>Online:</strong> {online}</div>
-<div class="stat" style="color:#f56565"><strong>Offline:</strong> {offline}</div>
-</div>
-<table><tr><th>Name</th><th>Status</th><th>Manufacturer</th><th>Toner</th></tr>
-{rows or '<tr><td colspan="4" style="text-align:center">No printers monitored</td></tr>'}
-</table>
-<p style="margin-top:20px;color:#666;font-size:0.8em">Printer Management Suite v6.1 &bull; Basic HTML (install jinja2 for full dashboard)</p>
-</body></html>"""
+        return f"""
+        <html>
+        <head><title>Printer Dashboard</title></head>
+        <body style="font-family: sans-serif; padding: 20px;">
+            <h1>🖨️ Printer Dashboard</h1>
+            <p>Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
+            <p>Total: {len(printers)} | Online: {sum(1 for p in printers if p.get('status') == 'ONLINE')} | Offline: {sum(1 for p in printers if p.get('status') == 'OFFLINE')}</p>
+            <h2>Printers</h2>
+            {''.join(f"<p>{p.get('name', p.get('ip'))} - {p.get('status')} - {p.get('manufacturer', 'Unknown')}</p>" for p in printers) or '<p>No printers</p>'}
+        </body>
+        </html>
+        """
     
     def save(self, data: Dict[str, Any], filepath: str = None) -> str:
         html = self.generate(data)
@@ -2230,10 +2215,10 @@ class LocalPrintersUI:
                 summary = self.service.get_summary()
                 spooler = self.service.get_spooler_status()
                 
-                self.frame.after(0, lambda: self._update_ui(printers, jobs, drivers, ports, summary, spooler))
+                event_bus.emit(Event(EventType.UI_CALLBACK, lambda: self._update_ui(printers, jobs, drivers, ports, summary, spooler)))
             except Exception as e:
                 logger.error(f"Refresh error: {e}")
-                self.frame.after(0, lambda: self.summary_label.config(text=f"Error: {e}"))
+                event_bus.emit(Event(EventType.UI_CALLBACK, lambda message=str(e): self.summary_label.config(text=f"Error: {message}")))
         
         threading.Thread(target=do_refresh, daemon=True).start()
     
@@ -2585,6 +2570,14 @@ class PrinterDeploymentUI:
         self.service = deploy_service
         self.frame = ttk.Frame(parent)
         self._setup_ui()
+        event_bus.subscribe(EventType.OPERATION_COMPLETED, self._on_operation_completed)
+
+    def _on_operation_completed(self, event):
+        result = event.data
+        if result.operation == 'map_printer':
+            self._log(f"{'✓' if result.success else '✗'} {result.message}")
+            if result.details:
+                self._log(f"  {result.details}")
     
     def _setup_ui(self):
         ttk.Label(self.frame, text="Printer Deployment", font=("Arial", 14, "bold")).pack(pady=10)
@@ -2629,10 +2622,7 @@ class PrinterDeploymentUI:
         self._log(f"Mapping {name}...")
         
         def do_map():
-            result = self.service.map_printer(ip, name, driver)
-            self._log(f"{'✓' if result.success else '✗'} {result.message}")
-            if result.details:
-                self._log(f"  {result.details}")
+            self.service.map_printer(ip, name, driver)
         
         threading.Thread(target=do_map, daemon=True).start()
     
@@ -2722,6 +2712,7 @@ class DiscoveryUI:
         self._setup_ui()
         self._subscribe_events()
         self._scanning = False
+        self._cancel_scan = threading.Event()
     
     def _setup_ui(self):
         ttk.Label(self.frame, text="Network Discovery", font=("Arial", 14, "bold")).pack(pady=10)
@@ -2774,12 +2765,20 @@ class DiscoveryUI:
         if not subnet:
             messagebox.showerror("Error", "Enter subnet")
             return
+        try:
+            ipaddress.IPv4Network(subnet + '.0/24', strict=True)
+        except ValueError:
+            messagebox.showerror('Error', 'Enter a subnet such as 192.168.1')
+            return
+        if self._scanning:
+            return
         
         if not SNMP_ENGINE_AVAILABLE:
             messagebox.showerror("Error", "SNMP engine not available")
             return
         
         self._scanning = True
+        self._cancel_scan.clear()
         self.progress_var.set(0)
         self.progress_label.config(text="Scanning...")
         
@@ -2787,11 +2786,12 @@ class DiscoveryUI:
             self.tree.delete(item)
         
         def do_scan():
-            self.service.discover_printers(subnet)
+            self.service.discover_printers(subnet, cancel_event=self._cancel_scan)
         
         threading.Thread(target=do_scan, daemon=True).start()
     
     def _stop(self):
+        self._cancel_scan.set()
         self._scanning = False
         self.progress_label.config(text="Stopped")
     
@@ -2805,6 +2805,8 @@ class DiscoveryUI:
         self.progress_label.config(text=f"Scanning {data['ip']}... ({data['completed']}/{data['total']})")
     
     def _on_completed(self, event: Event):
+        if self._cancel_scan.is_set():
+            return
         self._scanning = False
         found = event.data['found']
         
@@ -3016,6 +3018,18 @@ class SettingsUI:
         ttk.Button(btn_frame, text="Reset to Defaults", command=self._reset).pack(side=tk.LEFT, padx=5)
     
     def _save(self):
+        try:
+            timeout, workers, interval, debounce = map(int, (self.timeout.get(), self.workers.get(), self.interval.get(), self.debounce.get()))
+            if not (1 <= timeout <= 10 and 1 <= workers <= 50 and 5 <= interval <= 1440 and 1 <= debounce <= 10):
+                raise ValueError('One or more numeric values are outside the allowed range')
+            for line in self.printers_text.get(1.0, tk.END).strip().splitlines():
+                parts = line.rsplit(' - ', 2)
+                if len(parts) < 2:
+                    raise ValueError('Use name - IP - manufacturer for each printer')
+                ipaddress.IPv4Address(parts[1].strip())
+        except ValueError as e:
+            messagebox.showerror('Invalid settings', str(e))
+            return
         # SNMP
         self.config['snmp']['community'] = self.community.get()
         self.config['snmp']['timeout'] = int(self.timeout.get())
@@ -3051,7 +3065,7 @@ class SettingsUI:
         # Parse network printers
         printers = []
         for line in self.printers_text.get(1.0, tk.END).strip().split('\n'):
-            parts = [p.strip() for p in line.split('-')]
+            parts = [p.strip() for p in line.rsplit(' - ', 2)]
             if len(parts) >= 2 and parts[1]:
                 p = {'name': parts[0], 'ip': parts[1]}
                 if len(parts) >= 3 and parts[2]:
@@ -3163,12 +3177,13 @@ class PrinterManagementApp:
     
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Printer Management Suite v6.1")
+        self.root.title("Printer Management Suite v6.2")
         self.root.geometry("1150x900")
         
         # Initialize components
         self.config = ConfigManager.load_config()
         self.db = DatabaseManager()
+        self.db.prune_history(int(self.config.get('retention_days', 0)))
         self.alert_service = AlertService(self.config, self.db)
         
         # SNMP Engine for network printers
@@ -3178,21 +3193,6 @@ class PrinterManagementApp:
                 self.snmp_engine = create_snmp_engine(self.config)
             except Exception as e:
                 logger.error(f"SNMP engine init failed: {e}")
-
-        # After SNMP engine init, check if tools are actually usable
-        self.snmp_available = False
-        if SNMP_ENGINE_AVAILABLE:
-            try:
-                from snmp_engine import SNMPHelper
-                self.snmp_available = SNMPHelper.is_snmp_available()
-            except Exception:
-                pass
-
-        if not self.snmp_available:
-            logger.warning("SNMP tools (snmpget/snmpwalk) not found in PATH. "
-                           "Discovery will use port-scan & ping only.")
-            # Auto-configure discovery to not use SNMP probe
-            self.config.setdefault('discovery', {})['snmp_probe'] = False
         
         # Windows Local Printer Service
         self.local_service = None
@@ -3220,6 +3220,7 @@ class PrinterManagementApp:
         
         self._log_startup()
         self._create_menu()
+        tk.Label(self.root, text="Made by Pawel", bg="#f0f0f0", fg="#555555", font=("Segoe UI", 9), anchor="e").pack(side="bottom", fill="x", padx=10, pady=(2, 5))
         self._create_tabs()
         self._create_status_bar()
         
@@ -3233,7 +3234,7 @@ class PrinterManagementApp:
         logger.info(f"Platform: {platform.system()}")
         logger.info(f"Python: {sys.version.split()[0]}")
         logger.info(f"Network printers configured: {len(self.config.get('printers', []))}")
-
+        
         logger.info("Modules status:")
         logger.info(f"  OID Registry: {OID_REGISTRY_AVAILABLE}")
         logger.info(f"  SNMP Engine: {SNMP_ENGINE_AVAILABLE}")
@@ -3244,11 +3245,6 @@ class PrinterManagementApp:
         logger.info(f"  Jinja2: {JINJA2_AVAILABLE}")
         logger.info(f"  APScheduler: {APSCHEDULER_AVAILABLE}")
         logger.info(f"  Requests: {REQUESTS_AVAILABLE}")
-
-        if self.snmp_available:
-            logger.info(f"  SNMP Tools: Available")
-        else:
-            logger.warning(f"  SNMP Tools: NOT FOUND - install Net-SNMP and add to PATH")
     
     def _create_menu(self):
         menubar = tk.Menu(self.root)
@@ -3322,33 +3318,19 @@ class PrinterManagementApp:
     def _create_status_bar(self):
         status_frame = ttk.Frame(self.root)
         status_frame.pack(fill=tk.X, padx=10, pady=5)
-
+        
         sched = "ON" if self.config.get('scheduler', {}).get('enabled') else "OFF"
         net_printers = len(self.config.get('printers', []))
-
+        
         local_count = 0
         if self.local_service:
             try:
                 local_count = len(self.local_service.get_all_printers())
-            except Exception:
+            except:
                 pass
-
+        
         status = f"Scheduler: {sched} | Network: {net_printers} | Local: {local_count} | Platform: {platform.system()}"
-
-        # Check spooler status
-        self.spooler_ok = True
-        if IS_WINDOWS:
-            try:
-                if self.local_service:
-                    spooler = self.local_service.get_spooler_status()
-                    self.spooler_ok = spooler.is_running
-            except Exception:
-                self.spooler_ok = False
-
-        # Collect warnings
-        warnings = []
-
-        # Missing modules
+        
         modules = []
         if not WINDOWS_AGENTS_AVAILABLE:
             modules.append("windows_agents")
@@ -3356,34 +3338,12 @@ class PrinterManagementApp:
             modules.append("snmp_engine")
         if not OID_REGISTRY_AVAILABLE:
             modules.append("oid_registry")
+        
         if modules:
-            warnings.append(f"Missing: {', '.join(modules)}")
-
-        # SNMP tools
-        if not getattr(self, 'snmp_available', True):
-            warnings.append("SNMP tools not in PATH")
-
-        # Spooler
-        if IS_WINDOWS and not self.spooler_ok:
-            warnings.append("Spooler stopped")
-
-        if warnings:
-            status += f" | ⚠️ {'; '.join(warnings)}"
-
+            status += f" | Missing: {', '.join(modules)}"
+        
         self.status_label = ttk.Label(status_frame, text=status, relief=tk.SUNKEN)
         self.status_label.pack(fill=tk.X)
-
-        # If there are warnings, also show a prominent warning bar
-        if warnings:
-            warn_frame = ttk.Frame(self.root)
-            warn_frame.pack(fill=tk.X, padx=10)
-            warn_label = ttk.Label(
-                warn_frame,
-                text=f"⚠️ Limited mode: {'; '.join(warnings)}",
-                foreground="red",
-                font=("Arial", 9, "bold"),
-            )
-            warn_label.pack(fill=tk.X)
     
     def _on_settings_saved(self):
         """Reload after settings change"""
@@ -3407,6 +3367,11 @@ class PrinterManagementApp:
         self.monitor_service = PrinterMonitorService(
             self.config, self.db, self.alert_service, self.snmp_engine
         )
+        self.monitor_ui.service = self.monitor_service
+        self.discovery_ui.service = self.monitor_service
+        self.discovery_ui.config = self.config
+        self.settings_ui.config = self.config
+        self.reports_ui.service = self.monitor_service
         
         # Restart scheduler
         self.scheduler.stop()
@@ -3414,6 +3379,7 @@ class PrinterManagementApp:
         self.scheduler.start()
         
         # Update status bar
+        self.status_label.master.destroy()
         self._create_status_bar()
         
         logger.info("Settings reloaded")
@@ -3448,7 +3414,7 @@ class PrinterManagementApp:
         test_alert = Alert(
             alert_type="test",
             printer_ip="N/A",
-            message="Test email from Printer Management Suite v6.1",
+            message="Test email from Printer Management Suite v6.2",
             severity=AlertSeverity.INFO
         )
         success = self.alert_service.dispatcher._send_email(test_alert)
@@ -3472,7 +3438,7 @@ class PrinterManagementApp:
         win32_status = "✓" if WIN32_AVAILABLE else "✗"
         
         about_text = f"""
-Printer Management Suite v6.1
+Printer Management Suite v6.2
 
 NEW IN v6.1:
 • Windows Local Printer Management
@@ -3512,31 +3478,19 @@ Sharp, OKI, Toshiba, Dell, Fuji Xerox
         logger.info("Shutting down...")
         event_bus.stop()
         self.scheduler.stop()
-
-        # Shutdown SNMP engine executor
+        
         if self.snmp_engine:
             try:
                 self.snmp_engine.shutdown()
-                logger.info("SNMP engine shutdown complete")
-            except Exception as e:
-                logger.error(f"SNMP shutdown error: {e}")
-
-        # Shutdown local printer service
+            except:
+                pass
+        
         if self.local_service:
             try:
                 self.local_service.shutdown()
-                logger.info("Local printer service shutdown complete")
-            except Exception as e:
-                logger.error(f"Local service shutdown error: {e}")
-
-        # Shutdown autodiscovery if running
-        if hasattr(self, 'autodiscovery_service') and self.autodiscovery_service:
-            try:
-                self.autodiscovery_service.stop_discovery()
-                logger.info("Autodiscovery service shutdown complete")
-            except Exception as e:
-                logger.error(f"Autodiscovery shutdown error: {e}")
-
+            except:
+                pass
+        
         self.root.destroy()
 
 

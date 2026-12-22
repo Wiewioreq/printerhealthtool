@@ -1,19 +1,15 @@
-# Printer Health Tool
+# Printer Management Suite
 
-Python desktop suite for monitoring network and local Windows printers, with modular discovery, SNMP collection and diagnostics.
+Version 6.2: multi-vendor SNMP/OID profiles, printer discovery, Windows management, status history, alerts and dashboard.
 
-## Components
+## Running locally
 
-| File | Purpose |
-| --- | --- |
-| `main.py` | Desktop management interface and workflow |
-| `autodiscovery.py` / `autodiscovery_gui.py` | Device discovery and its GUI |
-| `oid_registry.py` | Vendor OID profiles and detection |
-| `snmp_engine.py` | SNMP collection engine |
-| `windows_agents.py` | Windows local printer integration |
-| `dashboard_template.html` | HTML dashboard |
-| `tests/` | Test code |
+```sh
+python PrinterManagementSuite_v6_2.py
+```
 
-## Development
+Configure allowed subnets, SNMP credentials and notification settings locally. Only scan networks you are authorized to manage.
 
-Review `requirements.txt` and `config.yaml` before use. Install dependencies in a virtual environment and run `main.py` on a suitable Windows test workstation. Use only authorised hosts and credentials. Verify compatibility with your devices and installed Windows components before production deployment.
+## Security
+
+Configure placeholders locally; never commit secrets, generated reports or customer files. This source snapshot has undergone static review; integration and production tests have not been run.

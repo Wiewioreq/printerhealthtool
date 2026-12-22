@@ -15,7 +15,6 @@ import json
 import re
 import os
 import ctypes
-import time
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, Tuple
@@ -38,7 +37,7 @@ try:
         import pythoncom
         WMI_AVAILABLE = True
         logger.info("WMI module loaded successfully")
-except ImportError as e:
+except Exception as e:
     WMI_ERROR = str(e)
     logger.warning(f"WMI not available: {e}. Install: pip install wmi pywin32")
 
@@ -721,6 +720,10 @@ class WindowsStatusParser:
 # POWERSHELL AGENT (Enhanced with logging)
 # ==============================================================================
 
+def ps_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 class PowerShellAgent:
     """Agent for PowerShell-based printer operations with detailed logging"""
     
@@ -829,7 +832,7 @@ class PowerShellAgent:
     def get_printer_details(self, name: str) -> Optional[Dict[str, Any]]:
         """Get detailed printer info"""
         logger.debug(f"PS: Getting details for '{name}'")
-        success, data = self.run_json(f'Get-Printer -Name "{name}" | Select-Object *')
+        success, data = self.run_json(f"Get-Printer -Name {ps_literal(name)} | Select-Object *")
         return data if success else None
     
     def get_printer_ports(self) -> List[Dict[str, Any]]:
@@ -858,7 +861,7 @@ class PowerShellAgent:
         """Get print jobs"""
         if printer_name:
             logger.debug(f"PS: Getting jobs for '{printer_name}'")
-            cmd = f'Get-PrintJob -PrinterName "{printer_name}" -ErrorAction SilentlyContinue | Select-Object Id, PrinterName, DocumentName, UserName, JobStatus, TotalPages, PagesPrinted, Size, SubmittedTime'
+            cmd = f'Get-PrintJob -PrinterName {ps_literal(printer_name)} -ErrorAction SilentlyContinue | Select-Object Id, PrinterName, DocumentName, UserName, JobStatus, TotalPages, PagesPrinted, Size, SubmittedTime'
         else:
             logger.debug("PS: Getting all print jobs")
             cmd = "Get-Printer | ForEach-Object { Get-PrintJob -PrinterName $_.Name -ErrorAction SilentlyContinue } | Select-Object Id, PrinterName, DocumentName, UserName, JobStatus, TotalPages, PagesPrinted, Size, SubmittedTime"
@@ -892,7 +895,7 @@ class PowerShellAgent:
         
         logger.info(f"PS: Adding port '{name}' -> {host_address}:{port_number}")
         
-        cmd = f'Add-PrinterPort -Name "{name}" -PrinterHostAddress "{host_address}" -PortNumber {port_number} -ErrorAction Stop'
+        cmd = f'Add-PrinterPort -Name {ps_literal(name)} -PrinterHostAddress {ps_literal(host_address)} -PortNumber {int(port_number)} -ErrorAction Stop'
         success, stdout, stderr = self.run(cmd)
         
         if success:
@@ -911,11 +914,11 @@ class PowerShellAgent:
         
         logger.info(f"PS: Adding printer '{name}' with driver '{driver_name}'")
         
-        cmd = f'Add-Printer -Name "{name}" -DriverName "{driver_name}" -PortName "{port_name}"'
+        cmd = f'Add-Printer -Name {ps_literal(name)} -DriverName {ps_literal(driver_name)} -PortName {ps_literal(port_name)} -ErrorAction Stop'
         
         if shared:
             share = share_name or name
-            cmd += f' -Shared -ShareName "{share}"'
+            cmd += f' -Shared -ShareName {ps_literal(share)}'
         
         success, stdout, stderr = self.run(cmd)
         
@@ -933,7 +936,7 @@ class PowerShellAgent:
             return OperationResult(False, "remove_printer", name, msg, requires_admin=True)
         
         logger.info(f"PS: Removing printer '{name}'")
-        success, _, stderr = self.run(f'Remove-Printer -Name "{name}" -ErrorAction Stop')
+        success, _, stderr = self.run(f'Remove-Printer -Name {ps_literal(name)} -ErrorAction Stop')
         
         if success:
             return OperationResult(True, "remove_printer", name, "Printer removed")
@@ -947,7 +950,7 @@ class PowerShellAgent:
             return OperationResult(False, "remove_port", name, msg, requires_admin=True)
         
         logger.info(f"PS: Removing port '{name}'")
-        success, _, _ = self.run(f'Remove-PrinterPort -Name "{name}" -ErrorAction SilentlyContinue')
+        success, _, _ = self.run(f'Remove-PrinterPort -Name {ps_literal(name)} -ErrorAction Stop')
         return OperationResult(success, "remove_port", name, "Port removed" if success else "Failed")
     
     def set_default_printer(self, name: str) -> OperationResult:
@@ -956,7 +959,7 @@ class PowerShellAgent:
         
         # Use WMI via PowerShell
         cmd = f'''
-$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq "{name}" }}
+$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq {ps_literal(name)} }}
 if ($printer) {{
     Invoke-CimMethod -InputObject $printer -MethodName SetDefaultPrinter | Out-Null
     "OK"
@@ -976,7 +979,7 @@ if ($printer) {{
         logger.info(f"PS: Pausing printer '{name}'")
         
         cmd = f'''
-$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq "{name}" }}
+$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq {ps_literal(name)} }}
 if ($printer) {{ Invoke-CimMethod -InputObject $printer -MethodName Pause | Out-Null; "OK" }}
         '''
         success, stdout, _ = self.run(cmd)
@@ -987,7 +990,7 @@ if ($printer) {{ Invoke-CimMethod -InputObject $printer -MethodName Pause | Out-
         logger.info(f"PS: Resuming printer '{name}'")
         
         cmd = f'''
-$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq "{name}" }}
+$printer = Get-CimInstance -ClassName Win32_Printer | Where-Object {{ $_.Name -eq {ps_literal(name)} }}
 if ($printer) {{ Invoke-CimMethod -InputObject $printer -MethodName Resume | Out-Null; "OK" }}
         '''
         success, stdout, _ = self.run(cmd)
@@ -998,7 +1001,7 @@ if ($printer) {{ Invoke-CimMethod -InputObject $printer -MethodName Resume | Out
         logger.info(f"PS: Cancelling all jobs for '{printer_name}'")
         
         cmd = f'''
-$jobs = Get-PrintJob -PrinterName "{printer_name}" -ErrorAction SilentlyContinue
+$jobs = Get-PrintJob -PrinterName {ps_literal(printer_name)} -ErrorAction Stop
 $count = 0
 foreach ($job in $jobs) {{
     Remove-PrintJob -InputObject $job -ErrorAction SilentlyContinue
@@ -1010,7 +1013,7 @@ $count
         
         try:
             count = int(stdout) if success and stdout else 0
-            return OperationResult(True, "cancel_all_jobs", printer_name, f"Cancelled {count} jobs", str(count))
+            return OperationResult(success, "cancel_all_jobs", printer_name, f"Cancelled {count} jobs" if success else "Failed to cancel jobs", str(count))
         except:
             return OperationResult(success, "cancel_all_jobs", printer_name, "Jobs cancelled")
     
@@ -1018,7 +1021,7 @@ $count
         """Cancel specific print job"""
         logger.info(f"PS: Cancelling job {job_id} on '{printer_name}'")
         
-        cmd = f'Remove-PrintJob -PrinterName "{printer_name}" -ID {job_id} -ErrorAction Stop'
+        cmd = f'Remove-PrintJob -PrinterName {ps_literal(printer_name)} -ID {int(job_id)} -ErrorAction Stop'
         success, _, stderr = self.run(cmd)
         
         return OperationResult(success, "cancel_job", f"{printer_name}:{job_id}", 
@@ -1028,7 +1031,7 @@ $count
         """Restart a print job"""
         logger.info(f"PS: Restarting job {job_id} on '{printer_name}'")
         
-        cmd = f'Restart-PrintJob -PrinterName "{printer_name}" -ID {job_id} -ErrorAction Stop'
+        cmd = f'Restart-PrintJob -PrinterName {ps_literal(printer_name)} -ID {int(job_id)} -ErrorAction Stop'
         success, _, stderr = self.run(cmd)
         
         return OperationResult(success, "restart_job", f"{printer_name}:{job_id}",
@@ -1083,25 +1086,27 @@ $count
         logger.info("PS: Clearing spool folder")
         
         cmd = '''
-Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+$ErrorActionPreference = 'Stop'
+Stop-Service -Name Spooler -Force -ErrorAction Stop
 Start-Sleep -Seconds 1
 $path = "$env:WINDIR\\System32\\spool\\PRINTERS"
 $count = 0
+try {
 if (Test-Path $path) {
     $files = Get-ChildItem -Path $path -File -ErrorAction SilentlyContinue
     foreach ($file in $files) {
-        Remove-Item -Path $file.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
         $count++
     }
 }
-Start-Service -Name Spooler -ErrorAction SilentlyContinue
+} finally { Start-Service -Name Spooler -ErrorAction Stop }
 $count
         '''
         success, stdout, stderr = self.run(cmd, timeout=30)
         
         try:
             count = int(stdout) if success and stdout.strip().isdigit() else 0
-            return OperationResult(True, "clear_spool", "spool", f"Cleared {count} files", str(count))
+            return OperationResult(success, "clear_spool", "spool", f"Cleared {count} files" if success else f"Failed: {stderr[:100]}", str(count))
         except:
             return OperationResult(success, "clear_spool", "spool", 
                                   "Cleared" if success else f"Failed: {stderr[:50]}")
@@ -1118,7 +1123,7 @@ $count
         
         logger.info(f"PS: Installing driver from '{inf_path}'")
         
-        cmd = f'pnputil /add-driver "{inf_path}" /install'
+        cmd = f'pnputil /add-driver {ps_literal(inf_path)} /install; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}'
         success, stdout, stderr = self.run(cmd, timeout=120)
         
         return OperationResult(success, "install_driver", inf_path,
@@ -1132,7 +1137,7 @@ $count
         
         logger.info(f"PS: Removing driver '{driver_name}'")
         
-        cmd = f'Remove-PrinterDriver -Name "{driver_name}" -ErrorAction Stop'
+        cmd = f'Remove-PrinterDriver -Name {ps_literal(driver_name)} -ErrorAction Stop'
         success, _, stderr = self.run(cmd)
         
         return OperationResult(success, "remove_driver", driver_name,
@@ -1240,7 +1245,7 @@ class WMIAgent:
                     manufacturer=manufacturer,
                     is_color=bool(p.CapabilityDescriptions and 
                                  "Color" in str(p.CapabilityDescriptions)),
-                    jobs_count=p.Jobs or 0,
+                    jobs_count=0,  # Win32_Printer does not expose a Jobs property
                     data_source="wmi",
                     raw_wmi_data={
                         'Attributes': p.Attributes,
@@ -1366,8 +1371,8 @@ class WMIAgent:
                     'name': p.Name,
                     'handle_count': p.HandleCount,
                     'thread_count': p.ThreadCount,
-                    'working_set_mb': (p.WorkingSetSize or 0) / 1024 / 1024,
-                    'virtual_size_mb': (p.VirtualSize or 0) / 1024 / 1024,
+                    'working_set_mb': int(p.WorkingSetSize or 0) / 1024 / 1024,
+                    'virtual_size_mb': int(p.VirtualSize or 0) / 1024 / 1024,
                     'command_line': p.CommandLine,
                     'creation_date': p.CreationDate,
                 }
@@ -1605,16 +1610,6 @@ class LocalPrinterService:
         """Cleanup"""
         self._executor.shutdown(wait=False)
         logger.info("LocalPrinterService shutdown")
-
-    def _restart_spooler_safe(self):
-        """Attempt to restart spooler without throwing"""
-        try:
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "Restart-Service -Name spooler -Force"],
-                timeout=10, capture_output=True
-            )
-        except Exception as e:
-            logger.error(f"Spooler restart failed: {e}")
     
     def get_diagnostics(self) -> DiagnosticsResult:
         """Get system diagnostics"""
@@ -1633,20 +1628,6 @@ class LocalPrinterService:
         Get all local printers using best available method.
         Falls back automatically: WMI -> Win32 -> PowerShell
         """
-        # Preflight: check if Spooler is running
-        try:
-            spooler = self.get_spooler_status()
-            if not spooler.is_running:
-                logger.warning("Spooler is not running; attempting auto-restart...")
-                try:
-                    self._restart_spooler_safe()
-                    time.sleep(1.5)
-                except Exception as e:
-                    logger.error(f"Spooler auto-restart failed: {e}")
-                    return []  # Return empty - UI should show banner
-        except Exception:
-            pass  # Spooler check itself failed, continue with best effort
-
         printers = {}
         data_source = "unknown"
         
@@ -1662,6 +1643,12 @@ class LocalPrinterService:
             except Exception as e:
                 logger.warning(f"WMI fallback triggered: {e}")
         
+        # WMI printer records do not include job counts; enrich them from Win32.
+        if printers and self.win32_available:
+            for item in self.win32_agent.get_printers():
+                if item.get('name') in printers:
+                    printers[item['name']].jobs_count = item.get('jobs', 0)
+
         # Try Win32 if WMI failed or empty
         if not printers and self.win32_available:
             try:
